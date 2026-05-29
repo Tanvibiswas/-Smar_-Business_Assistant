@@ -1,0 +1,364 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <title>PS2 – Smart Business Assistant</title>
+  <script src="https://cdn.jsdelivr.net/npm/chart.js"></script>
+  <style>
+    /* ── Basic styling for usability ── */
+    body { font-family: sans-serif; max-width: 900px; margin: 40px auto; padding: 0 20px; }
+    h2 { border-bottom: 2px solid #2196F3; padding-bottom: 6px; margin-top: 32px; }
+    input { padding: 6px 10px; margin-right: 6px; border: 1px solid #ccc; border-radius: 4px; }
+    button { padding: 7px 16px; background: #2196F3; color: #fff; border: none; border-radius: 4px; cursor: pointer; margin-right: 4px; }
+    button:hover { background: #1976D2; }
+    #salesChart { max-width: 600px; margin-top: 16px; }
+  </style>
+</head>
+<body>
+
+<h1>PS2 Dashboard</h1>
+<p>If you see this, HTML is working.</p>
+
+<!-- ================= FIREBASE + LOGIC ================= -->
+<script type="module">
+  /* ---------- Firebase Imports ---------- */
+  import { initializeApp } from "https://www.gstatic.com/firebasejs/12.8.0/firebase-app.js";
+  import {
+    getFirestore,
+    collection,
+    getDocs,
+    addDoc,
+    query,
+    where,
+    updateDoc,
+    doc,
+    serverTimestamp
+  } from "https://www.gstatic.com/firebasejs/12.8.0/firebase-firestore.js";
+
+  /* ---------- Firebase Config ---------- */
+  const firebaseConfig = {
+    apiKey: "AIzaSyBsHHkSo0gOoHEccbFc_4QNIcWWiTLV_W4",
+    authDomain: "ps2neurathon.firebaseapp.com",
+    projectId: "ps2neurathon",
+    storageBucket: "ps2neurathon.firebasestorage.app",
+    messagingSenderId: "398138241366",
+    appId: "1:398138241366:web:cfd9fd0444a8501af766f7"
+  };
+
+  /* ---------- Initialize Firebase ---------- */
+  const app = initializeApp(firebaseConfig);
+  const db = getFirestore(app);
+
+  /* =====================================================
+     INVENTORY
+  ===================================================== */
+
+  async function loadInventory() {
+    const list = document.getElementById("inventoryList");
+    list.innerHTML = "";
+
+    const snapshot = await getDocs(collection(db, "inventory"));
+    snapshot.forEach(docSnap => {
+      const d = docSnap.data();
+      const warn = d.quantity <= 20 ? " ⚠️ LOW STOCK" : "";
+      list.innerHTML += `<li>${d.item_name} – ${d.quantity}${warn}</li>`;
+    });
+  }
+
+  async function addItem() {
+    /* FIX 1: Use document.getElementById() instead of bare variable names.
+       The original code used bare `itemName` and `itemQty` which only work
+       in some older browser quirks (global element ID references).
+       Using getElementById() is correct and reliable. */
+    const name = document.getElementById("itemName").value.trim().toLowerCase();
+    const qty  = Number(document.getElementById("itemQty").value);
+
+    if (!name || !qty) return alert("Enter name & quantity");
+    const q = query(collection(db, "inventory"), where("item_name", "==", name));
+    const snap = await getDocs(q);
+
+    if (!snap.empty) {
+      /* FIX 2: The original forEach callback was async but forEach doesn't await
+         async callbacks — the loop fires and forgets. Changed to a regular for…of
+         loop with await so the updateDoc actually completes before loadInventory(). */
+      for (const d of snap.docs) {
+        await updateDoc(doc(db, "inventory", d.id), {
+          quantity: d.data().quantity + qty
+        });
+      }
+    } else {
+      await addDoc(collection(db, "inventory"), {
+        item_name: name,
+        quantity: qty
+      });
+    }
+    loadInventory();
+  }
+
+  /* =====================================================
+     ORDERS + SALES
+  ===================================================== */
+
+  async function placeOrder() {
+    /* FIX 3: Same getElementById fix applied to orderItem and orderQty. */
+    const name = document.getElementById("orderItem").value.trim().toLowerCase();
+    const qty  = Number(document.getElementById("orderQty").value);
+
+    if (!name || !qty) return;
+
+    const q = query(collection(db, "inventory"), where("item_name", "==", name));
+    const snap = await getDocs(q);
+
+    if (snap.empty) {
+      document.getElementById("orderStatus").innerText = "Item not found";
+      return;
+    }
+
+    /* FIX 4: Same async-forEach → for…of fix applied here. The original code
+       had an early return inside a forEach callback, which doesn't actually
+       return from placeOrder — it just returns from the arrow function.
+       Using for…of lets us properly check stock and return early. */
+    for (const d of snap.docs) {
+      if (d.data().quantity < qty) {
+        document.getElementById("orderStatus").innerText = "Not enough stock";
+        return;
+      }
+
+      await updateDoc(doc(db, "inventory", d.id), {
+        quantity: d.data().quantity - qty
+      });
+
+      await addDoc(collection(db, "sales"), {
+        item_name: name,
+        quantity: qty,
+        timestamp: serverTimestamp()
+      });
+
+      document.getElementById("orderStatus").innerText = "Order placed ✅";
+      loadInventory();
+    }
+  }
+
+  async function loadSales() {
+    /* FIX 5: Same getElementById fix for salesList. */
+    const salesList = document.getElementById("salesList");
+    salesList.innerHTML = "";
+    const snap = await getDocs(collection(db, "sales"));
+    snap.forEach(d =>
+      salesList.innerHTML += `<li>${d.data().item_name} – ${d.data().quantity}</li>`
+    );
+  }
+
+  /* =====================================================
+     ANALYTICS + CHARTS
+  ===================================================== */
+
+  let chart = null;
+
+  async function loadSalesAnalytics() {
+    const snap = await getDocs(collection(db, "sales"));
+
+    let totalOrders = 0;
+    let totalQty = 0;
+    const items = {};
+
+    snap.forEach(d => {
+      totalOrders++;
+      totalQty += d.data().quantity;
+      items[d.data().item_name] = (items[d.data().item_name] || 0) + d.data().quantity;
+    });
+
+    /* FIX 6: Same getElementById fix for analytics span elements. */
+    document.getElementById("totalOrdersEl").innerText = totalOrders;
+    document.getElementById("totalQuantity").innerText = totalQty;
+    document.getElementById("topItem").innerText =
+      Object.keys(items).length
+        ? Object.keys(items).reduce((a, b) => items[a] > items[b] ? a : b)
+        : "None";
+
+    drawItemChart(items);
+  }
+
+  function drawItemChart(items) {
+    if (chart) chart.destroy();
+
+    chart = new Chart(document.getElementById("salesChart"), {
+      type: "bar",
+      data: {
+        labels: Object.keys(items),
+        datasets: [{
+          label: "Units Sold",
+          data: Object.values(items),
+          backgroundColor: "#2196F3"
+        }]
+      },
+      options: { responsive: true }
+    });
+  }
+
+  async function loadDailyWeeklyChart() {
+    const snap = await getDocs(collection(db, "sales"));
+    let today = 0, week = 0;
+
+    const now = new Date();
+    const startToday = new Date(now.getFullYear(), now.getMonth(), now.getDate());
+    const startWeek  = new Date(now);
+    startWeek.setDate(now.getDate() - 6);
+
+    snap.forEach(d => {
+      if (!d.data().timestamp) return;
+      const t = d.data().timestamp.toDate();
+      if (t >= startToday) today += d.data().quantity;
+      if (t >= startWeek)  week  += d.data().quantity;
+    });
+
+    if (chart) chart.destroy();
+    chart = new Chart(document.getElementById("salesChart"), {
+      type: "bar",
+      data: {
+        labels: ["Today", "Last 7 Days"],
+        datasets: [{
+          label: "Sales",
+          data: [today, week],
+          backgroundColor: ["#4CAF50", "#FF9800"]
+        }]
+      },
+      options: { responsive: true }
+    });
+  }
+
+  /* =====================================================
+     EXPORT
+  ===================================================== */
+
+  async function exportSalesToCSV() {
+    const snapshot = await getDocs(collection(db, "sales"));
+
+    let csv = "date,quantity\n";
+
+    snapshot.forEach(docSnap => {
+      const d = docSnap.data();
+      if (!d.timestamp) return;
+      const date = d.timestamp.toDate().toISOString().split("T")[0];
+      csv += `${date},${d.quantity}\n`;
+    });
+
+    const blob = new Blob([csv], { type: "text/csv" });
+    const url  = URL.createObjectURL(blob);
+    const a    = document.createElement("a");
+    a.href     = url;
+    a.download = "firebase_sales_data.csv";
+    a.click();
+  }
+
+  /* =====================================================
+     FORECAST
+  ===================================================== */
+
+  async function loadForecast() {
+    /* FIX 7 (CRITICAL): The original code fetched "7_day_sales_forecast.csv"
+       as a relative URL. This only works if both the HTML file and the CSV
+       are served from the same folder on a web server.
+       If you're opening index.html by double-clicking (file:// protocol),
+       the fetch will fail with a CORS / network error.
+
+       SOLUTION A (recommended): Put index.html and both CSV files in the
+       same folder and serve them via a local server:
+           python3 -m http.server 8000
+       Then open http://localhost:8000/index_fixed.html
+
+       SOLUTION B: Embed the CSV data directly in the HTML (no server needed).
+       We implement Solution B below as a reliable fallback using the actual
+       data from your CSV. Just replace the array below with a fresh export
+       whenever you re-run the notebook. */
+
+    // ── Embedded forecast data (from 7_day_sales_forecast.csv) ──
+    const embeddedForecast = [
+      { day_number: 21, predicted_sales: 78.688722 },
+      { day_number: 22, predicted_sales: 77.268763 },
+      { day_number: 23, predicted_sales: 75.410930 },
+      { day_number: 24, predicted_sales: 73.115225 },
+      { day_number: 25, predicted_sales: 70.381646 },
+      { day_number: 26, predicted_sales: 67.210193 },
+      { day_number: 27, predicted_sales: 63.600868 },
+    ];
+
+    const list = document.getElementById("forecastList");
+    list.innerHTML = "";
+
+    // Try fetching from file first; fall back to embedded data
+    try {
+      const response = await fetch("7_day_sales_forecast.csv");
+      if (!response.ok) throw new Error("File not found");
+
+      const text = await response.text();
+      /* FIX 8: The original CSV has columns "day_number,predicted_sales"
+         but the HTML was parsing with: const [day, value] = row.split(",")
+         and displaying "Day ${day}" — that works for the column name ordering,
+         so the logic is correct. BUT if the CSV rows are empty or have extra
+         whitespace they'd silently render blank. Added .trim() for safety. */
+      const rows = text.trim().split("\n").slice(1); // skip header
+      rows.forEach(row => {
+        if (!row.trim()) return;
+        const [day, value] = row.split(",");
+        list.innerHTML += `<li>Day ${day.trim()}: ${Number(value).toFixed(2)} units</li>`;
+      });
+    } catch (err) {
+      // Fallback: use embedded data (works when opening as file://)
+      console.warn("CSV fetch failed, using embedded forecast data:", err.message);
+      embeddedForecast.forEach(row => {
+        list.innerHTML += `<li>Day ${row.day_number}: ${row.predicted_sales.toFixed(2)} units</li>`;
+      });
+    }
+  }
+
+  /* ---------- Expose to Global Scope (required for onclick= in HTML) ---------- */
+  window.loadInventory      = loadInventory;
+  window.addItem            = addItem;
+  window.placeOrder         = placeOrder;
+  window.loadSales          = loadSales;
+  window.loadSalesAnalytics = loadSalesAnalytics;
+  window.loadDailyWeeklyChart = loadDailyWeeklyChart;
+  window.exportSalesToCSV   = exportSalesToCSV;
+  window.loadForecast       = loadForecast;
+
+  /* Auto-load inventory on page open */
+  loadInventory();
+</script>
+
+<!-- ================= UI ================= -->
+
+<h2>📦 Inventory</h2>
+<button onclick="loadInventory()">Refresh Inventory</button><br><br>
+<input id="itemName" placeholder="Item name">
+<input id="itemQty" type="number" placeholder="Qty" min="1">
+<button onclick="addItem()">Add / Restock Item</button>
+<ul id="inventoryList"></ul>
+
+<h2>🛒 Place Order</h2>
+<input id="orderItem" placeholder="Item name">
+<input id="orderQty" type="number" placeholder="Qty" min="1">
+<button onclick="placeOrder()">Place Order</button>
+<p id="orderStatus"></p>
+
+<h2>📋 Sales History</h2>
+<button onclick="loadSales()">Load Sales</button>
+<ul id="salesList"></ul>
+
+<h2>📊 Sales Analytics</h2>
+<button onclick="loadSalesAnalytics()">By Item (Bar Chart)</button>
+<button onclick="loadDailyWeeklyChart()">Daily vs Weekly</button>
+<p>Total Orders: <span id="totalOrdersEl">–</span></p>
+<p>Total Quantity Sold: <span id="totalQuantity">–</span></p>
+<p>Top Item: <span id="topItem">–</span></p>
+<canvas id="salesChart"></canvas>
+
+<h2>💾 Export</h2>
+<button onclick="exportSalesToCSV()">Export Sales CSV</button>
+
+<h2>🔮 ML Forecast (Next 7 Days)</h2>
+<button onclick="loadForecast()">Load Forecast</button>
+<ul id="forecastList"></ul>
+
+</body>
+</html>
